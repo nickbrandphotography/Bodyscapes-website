@@ -3,7 +3,7 @@ import { site } from "@/lib/site";
 
 const cols: { head: string; links: [string, string][] }[] = [
   { head: "Explore", links: [["Collections", "/collections"], ["Available Works", "/artworks"], ["Large Scale Art", "/large-scale-art"], ["Journal", "/journal"]] },
-  { head: "Trade", links: [["Designer Program", "/for-designers"], ["Corporate Art", "/for-designers/corporate-art"], ["Healthcare Art", "/healthcare-art"], ["Commissions", "/commissions"]] },
+  { head: "Trade", links: [["Designer Program", "/for-designers"], ["Corporate Art", "/for-designers/corporate-art"], ["Healthcare Art", "/healthcare-art"], ["Commissions", "/commissions"], ["Collection PDF", "/Fifty-Pages-of-Shades-Nick-Brand-Collection.pdf"]] },
   { head: "Collectors", links: [["Collector Guide", "/collectors/collector-guide"], ["Investment", "/collectors/investment-in-photographic-art"], ["FAQ", "/resources/faq"], ["Glossary", "/resources/glossary"]] },
   { head: "Studio", links: [["About", "/about"], ["Exhibitions", "/about/exhibitions"], ["Contact", "/contact"]] },
 ];
@@ -29,7 +29,13 @@ export default function Footer() {
           <div key={c.head} className="text-sm">
             <div className="eyebrow mb-3">{c.head}</div>
             <ul className="space-y-2 text-ink/70">
-              {c.links.map(([label, href]) => (<li key={href}><Link href={href}>{label}</Link></li>))}
+              {c.links.map(([label, href]) => (
+                <li key={href}>
+                  {href.endsWith(".pdf")
+                    ? <a href={href} target="_blank" rel="noopener">{label}</a>
+                    : <Link href={href}>{label}</Link>}
+                </li>
+              ))}
             </ul>
           </div>
         ))}
