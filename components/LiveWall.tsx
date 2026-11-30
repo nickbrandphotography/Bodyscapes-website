@@ -21,6 +21,7 @@ const FOV_LONG = (65 * Math.PI) / 180;
 const FRAME_CM = 1.0; // oak shadow frame: 7 mm oak + 3 mm gap
 const SLICE = 56; // px of oak and gap around the edge of /brand/frame-oak.png
 const D_MIN = 0.6, D_MAX = 8; // metres
+const POS_Y = 0.3; // a camera picture shown whole sits this far down the spare space, clear of the bottom panel
 const FACING = (35 * Math.PI) / 180; // the phone counts as facing a wall when it points within 35° of level
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -183,7 +184,10 @@ export default function LiveWall({
   // when asked otherwise; filling the screen with that would zoom in about four times, so it is shown whole instead.
   const [fit, setFit] = useState<"cover" | "contain">("cover");
   const fitRef = useRef<"cover" | "contain">("cover");
-  const [band, setBand] = useState({ x: 0, y: 0 }); // black bars around a picture shown whole, so the work stays inside it
+  // "Wide" shows the camera's whole picture, like the phone's own camera app; "Fill" fills the screen (cutting the sides)
+  const [wide, setWide] = useState(true);
+  const wideRef = useRef(true);
+  const [band, setBand] = useState({ t: 0, r: 0, b: 0, l: 0 }); // bars around a picture shown whole; the work stays inside
   const swapTried = useRef(false); // phone pointing at the floor or ceiling, so the work isn't hung yet
 
   const work = works[idx];
@@ -195,6 +199,7 @@ export default function LiveWall({
     R0: null as M3 | null, ax: 0, ay: 0, anchored: false, T: I3, w: 0, h: 0, k: 0, bright: 1, visible: true,
     // "follow": the work sits in the middle of the screen until the phone faces a wall; "hung": it stays on the wall
     mode: "follow" as "follow" | "hung", upSince: 0, offSince: 0, raise: false, lastT: 0,
+    yaw: 0, // turn of the wall about the upright, set by a two-finger twist, for walls not seen square-on
     // the work hangs on an upright wall: d is the direction from the phone to its centre (room axes: x east, y north,
     // z up), P its centre in cm, u and v the wall's right and up directions. RD turns camera directions into room ones.
     d: null as V3 | null, P: null as V3 | null, u: [1, 0, 0] as V3, RD: null as M3 | null, f: 1,
@@ -252,7 +257,11 @@ export default function LiveWall({
   }, []);
 
   // where the work first appears: a little above the middle, or the middle of a camera picture shown whole
-  const homeAt = () => (fitRef.current === "contain" ? innerHeight / 2 : innerHeight / 2 - innerHeight * 0.06);
+  const homeAt = () => {
+    if (fitRef.current === "cover") return innerHeight / 2 - innerHeight * 0.06;
+    const L = layout();
+    return L.oy + L.dh / 2;
+  };
 
   /* hang the work at the middle of the screen, facing the camera, at the chosen distance ("Hang here") */
   const anchor = useCallback(() => {
@@ -273,7 +282,7 @@ export default function LiveWall({
     const v = videoRef.current;
     const vw = v?.videoWidth || 1080, vh = v?.videoHeight || 1920, W = innerWidth, H = innerHeight;
     const scale = fitRef.current === "cover" ? Math.max(W / vw, H / vh) : Math.min(W / vw, H / vh);
-    const dw = vw * scale, dh = vh * scale, ox = (W - dw) / 2, oy = (H - dh) / 2;
+    const dw = vw * scale, dh = vh * scale, ox = (W - dw) / 2, oy = (H - dh) * (fitRef.current === "cover" ? 0.5 : POS_Y);
     // the camera picture's long side normally spans the lens's long side; a landscape picture on an upright phone
     // (or the reverse) is a crop across the lens's short side, which sees about three quarters as far
     const matches = (vw >= vh) === (W >= H);
@@ -291,10 +300,12 @@ export default function LiveWall({
       attach(cameraStream(v.videoHeight, v.videoWidth));
       return;
     }
-    const want = matches ? "cover" : "contain";
+    const want = matches && !wideRef.current ? "cover" : "contain";
     fitRef.current = want; setFit(want);
     const L = layout();
-    setBand(want === "contain" ? { x: Math.max(0, L.ox), y: Math.max(0, L.oy) } : { x: 0, y: 0 });
+    setBand(want === "contain"
+      ? { t: Math.max(0, L.oy), l: Math.max(0, L.ox), b: Math.max(0, innerHeight - L.oy - L.dh), r: Math.max(0, innerWidth - L.ox - L.dw) }
+      : { t: 0, r: 0, b: 0, l: 0 });
   };
 
   /* animation loop */
@@ -344,8 +355,9 @@ export default function LiveWall({
         if (hl > 0.45) {
           // an upright wall facing the phone at the set distance; the work's edges are level and plumb on it, so it
           // stays square however the phone is held
-          const n: V3 = [d[0] / hl, d[1] / hl, 0], u: V3 = [n[1], -n[0], 0], D = s.dist * 100 / hl;
-          const P: V3 = [d[0] * D, d[1] * D, d[2] * D];
+          const D = s.dist * 100 / hl, P: V3 = [d[0] * D, d[1] * D, d[2] * D];
+          const cy0 = Math.cos(s.yaw), sy0 = Math.sin(s.yaw), nx = d[0] / hl, ny = d[1] / hl;
+          const n: V3 = [nx * cy0 - ny * sy0, nx * sy0 + ny * cy0, 0], u: V3 = [n[1], -n[0], 0];
           const K: M3 = [f, 0, cx, 0, f, cy, 0, 0, 1], KC = mul3(K, C);
           const Ku = mulv(KC, u), Kv = mulv(KC, [0, 0, 1]), KP = mulv(KC, P);
           const a = (w / 2) / k, b = (h / 2) / k;
@@ -474,7 +486,7 @@ export default function LiveWall({
   const g = useRef({
     pts: new Map<number, { x: number; y: number }>(), x: 0, y: 0, t: 0, onArt: false, ax: 0, ay: 0,
     pinch: 0, pinchDist: 2, moved: false,
-    Ti: I3, P: null as V3 | null, u: [1, 0, 0] as V3, k: 1, d: null as V3 | null,
+    Ti: I3, P: null as V3 | null, u: [1, 0, 0] as V3, k: 1, d: null as V3 | null, ang: 0, yaw: 0,
   });
   // a screen point, on the work's own picture (px across and down from its top-left corner) as it was at touch-down
   const onPic = (Ti: M3, x: number, y: number) => applyH(Ti, x, y);
@@ -500,6 +512,7 @@ export default function LiveWall({
     } else if (G.pts.size === 2) {
       const [a, b] = [...G.pts.values()];
       G.pinch = Math.hypot(a.x - b.x, a.y - b.y); G.pinchDist = st.current.dist;
+      G.ang = Math.atan2(b.y - a.y, b.x - a.x); G.yaw = st.current.yaw;
       st.current.ax = G.ax; st.current.ay = G.ay; if (G.d) st.current.d = G.d; // a pinch is not a move
     }
   };
@@ -510,6 +523,10 @@ export default function LiveWall({
     if (G.pts.size === 2) {
       const [a, b] = [...G.pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
       if (G.pinch > 0) setDist(clamp(G.pinchDist * (G.pinch / d), D_MIN, D_MAX));
+      // twisting two fingers swings the work round on its upright axis, to lie flat on a wall seen at an angle
+      let turn = Math.atan2(b.y - a.y, b.x - a.x) - G.ang;
+      if (turn > Math.PI) turn -= 2 * Math.PI; if (turn < -Math.PI) turn += 2 * Math.PI;
+      st.current.yaw = clamp(G.yaw + turn, -1.05, 1.05); // up to 60° either way
       return;
     }
     if (G.onArt) {
@@ -602,10 +619,11 @@ export default function LiveWall({
         onLoadedMetadata={() => { checkShape(); setReady(true); setTimeout(begin, 60); }}
         onResize={checkShape}
         onPlaying={() => { setCam("on"); setReady(true); }}
-        className={`absolute top-0 right-0 bottom-0 left-0 h-full w-full ${fit === "cover" ? "object-cover" : "object-contain"}`} />
+        className={`absolute top-0 right-0 bottom-0 left-0 h-full w-full ${fit === "cover" ? "object-cover" : "object-contain"}`}
+        style={{ objectPosition: fit === "cover" ? "50% 50%" : `50% ${POS_Y * 100}%` }} />
 
       <div className="pointer-events-none absolute top-0 right-0 bottom-0 left-0"
-        style={fit === "contain" ? { clipPath: `inset(${band.y}px ${band.x}px)`, WebkitClipPath: `inset(${band.y}px ${band.x}px)` } : undefined}>
+        style={fit === "contain" ? { clipPath: `inset(${band.t}px ${band.r}px ${band.b}px ${band.l}px)`, WebkitClipPath: `inset(${band.t}px ${band.r}px ${band.b}px ${band.l}px)` } : undefined}>
       <div ref={holderRef} className="pointer-events-none absolute left-0 top-0" style={{ transformOrigin: "0 0", willChange: "transform", transition: "opacity 250ms ease" }}>
         <div className="absolute top-0 right-0 bottom-0 left-0" style={{ opacity: fade || !ready ? 0 : 1, transition: "opacity 160ms ease" }}>
           <div ref={shadowRef} className="absolute top-0 right-0 bottom-0 left-0" />
@@ -617,6 +635,9 @@ export default function LiveWall({
       {/* top bar */}
       <div ref={topRef} className="absolute inset-x-0 top-0 flex items-start justify-between p-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
         <button data-ui onClick={onClose} aria-label="Close" className={`${btn} h-11 w-11 text-2xl leading-none`}>×</button>
+        <button data-ui onClick={() => { wideRef.current = !wideRef.current; setWide(wideRef.current); checkShape(); setTimeout(() => { st.current.mode = "follow"; st.current.upSince = 0; }, 50); }}
+          aria-label={wide ? "Fill the screen" : "Show the whole camera view"}
+          className={`${btn} h-11 px-3 text-[11px] uppercase tracking-widest2`}>{wide ? "Fill" : "Wide"}</button>
         <div data-ui className="flex items-center rounded-full bg-black/45 px-1 py-1 text-sm backdrop-blur-md">
           <button aria-label="Closer" onClick={() => setDist((d) => clamp(+(d - 0.25).toFixed(2), D_MIN, D_MAX))} className="h-9 w-9 rounded-full text-lg active:bg-white/20">−</button>
           <span className="mx-1 min-w-[7.5rem] text-center tabular-nums">{dist.toFixed(1)} m from wall</span>
@@ -647,7 +668,7 @@ export default function LiveWall({
       {hint && !raise && ready && cam === "on" && !error && (
         <div className="pointer-events-none absolute inset-x-6 top-24 mx-auto max-w-sm rounded-xl bg-black/50 px-4 py-3 text-center text-sm leading-snug backdrop-blur-md">
           Stand back and point your phone straight at the wall. Set how far away you are for true size.
-          <br />Swipe for the next work. Drag it to move it.
+          <br />Swipe for the next work. Drag it to move it. Twist two fingers to square it to the wall.
         </div>
       )}
 

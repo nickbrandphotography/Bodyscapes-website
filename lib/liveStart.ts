@@ -50,8 +50,9 @@ export function startLive(): LiveStart {
   return { stream: cameraStream(), motion };
 }
 
-/** The back camera, by default at 1920 x 1080. Also used by "Try again" and to ask again the other way round. */
-export function cameraStream(width = 1920, height = 1080): Promise<MediaStream> {
+/** The back camera, by default its full 4:3 picture (what the phone's own camera app shows), not a 16:9 crop.
+ *  Also used by "Try again" and to ask again the other way round. */
+export function cameraStream(width = 1920, height = 1440): Promise<MediaStream> {
   if (devTest()) return fakeCamera();
   return navigator.mediaDevices.getUserMedia({
     audio: false,
