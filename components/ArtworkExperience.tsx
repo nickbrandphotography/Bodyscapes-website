@@ -1,7 +1,12 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { Artwork, PriceRow, altFor, formatAUD } from "@/lib/catalog";
+import { liveSupported, startLive, type LiveStart } from "@/lib/liveStart";
+import type { LiveWork } from "@/components/LiveWall";
+
+const LiveWall = dynamic(() => import("@/components/LiveWall"), { ssr: false });
 
 function frameStyle(frame: string): { bg: string; gap: string } | null {
   if (frame.startsWith("No frame")) return null;
@@ -13,8 +18,8 @@ function frameStyle(frame: string): { bg: string; gap: string } | null {
 }
 
 export default function ArtworkExperience({
-  artwork, pricing, frames, sizes,
-}: { artwork: Artwork; pricing: PriceRow[]; frames: string[]; sizes: string[] }) {
+  artwork, pricing, frames, sizes, works,
+}: { artwork: Artwork; pricing: PriceRow[]; frames: string[]; sizes: string[]; works: LiveWork[] }) {
   const defaultSize = sizes.includes(artwork.size) ? artwork.size : sizes[Math.floor(sizes.length / 2)];
   const [size, setSize] = useState(defaultSize);
   // The oak shadow frame is the house frame, so works are pictured in it unless the buyer picks another.
@@ -31,6 +36,14 @@ export default function ArtworkExperience({
     return () => ro.disconnect();
   }, [view, frame]);
   const sizeW = parseFloat(size) || 100;
+  // Live camera view: offered on phones and tablets (anything with a camera and a touch screen).
+  const [canLive, setCanLive] = useState(false);
+  const [live, setLive] = useState<LiveStart | null>(null);
+  useEffect(() => {
+    if (!liveSupported()) return;
+    setCanLive(true);
+    import("@/components/LiveWall"); // load it now, so it opens instantly
+  }, []);
 
   const row = useMemo(
     () => pricing.find((p) => p.size === size && p.frame === frame),
@@ -115,10 +128,27 @@ export default function ArtworkExperience({
             className="mt-6 inline-block w-full border border-ink bg-ink px-6 py-4 text-center text-xs uppercase tracking-widest2 text-paper transition hover:bg-transparent hover:text-ink">
             Enquire to purchase
           </a>
-          <a href={`/view-on-your-wall/?work=${encodeURIComponent(artwork.slug)}`}
-            className="mt-3 inline-block w-full border border-ink px-6 py-4 text-center text-xs uppercase tracking-widest2 text-ink transition hover:bg-ink hover:text-paper">
-            See it on your wall
-          </a>
+          {canLive ? (
+            <div className="mt-3 grid grid-cols-[1.4fr_1fr] gap-2">
+              <button onClick={() => setLive(startLive())}
+                className="flex items-center justify-center gap-2 border border-ink px-4 py-4 text-xs uppercase tracking-widest2 text-ink transition hover:bg-ink hover:text-paper">
+                <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>
+                Live on your wall
+              </button>
+              <a href={`/view-on-your-wall/?work=${encodeURIComponent(artwork.slug)}`}
+                className="flex items-center justify-center border border-line px-4 py-4 text-center text-xs uppercase tracking-widest2 text-ink/70 transition hover:border-ink hover:text-ink">
+                Use a photo
+              </a>
+            </div>
+          ) : (
+            <a href={`/view-on-your-wall/?work=${encodeURIComponent(artwork.slug)}`}
+              className="mt-3 inline-block w-full border border-ink px-6 py-4 text-center text-xs uppercase tracking-widest2 text-ink transition hover:bg-ink hover:text-paper">
+              See it on your wall
+            </a>
+          )}
+          {live && (
+            <LiveWall start={live} works={works} startSlug={artwork.slug} startSize={size} onClose={() => setLive(null)} />
+          )}
           <p className="mt-3 text-center text-xs text-ink/45">
             Considered replies, usually within one business day. No pressure, no sales scripts.
           </p>

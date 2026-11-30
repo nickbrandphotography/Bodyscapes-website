@@ -83,7 +83,10 @@ export default async function ArtworkPage({ params }: { params: Promise<{ slug: 
       {coll && <Link href="/collections/" className="text-sm text-ink/50 hover:text-ink">{coll.title} collection</Link>}
 
       <div className="mt-10">
-        <ArtworkExperience artwork={a} pricing={pricingFor(a)} frames={frames} sizes={sizesFor(a)} />
+        <ArtworkExperience artwork={a} pricing={pricingFor(a)} frames={frames} sizes={sizesFor(a)}
+          works={artworks.filter((w) => w.status !== "sold").map((w) => ({
+            slug: w.slug, title: w.title, image: w.image, thumb: w.thumb, pixels: w.pixels, size: w.size,
+          }))} />
       </div>
 
       {mockupsFor(a.slug).length > 0 && (
