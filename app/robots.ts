@@ -10,8 +10,8 @@ const aiAndSearchBots = [
 export default function robots(): MetadataRoute.Robots {
   return {
     rules: [
-      { userAgent: "*", allow: "/", disallow: ["/api/", "/p/"] },
-      ...aiAndSearchBots.map((userAgent) => ({ userAgent, allow: "/", disallow: ["/api/", "/p/"] })),
+      { userAgent: "*", allow: "/", disallow: ["/api/", "/p/", "/admin"] },
+      ...aiAndSearchBots.map((userAgent) => ({ userAgent, allow: "/", disallow: ["/api/", "/p/", "/admin"] })),
     ],
     sitemap: `${site.url}/sitemap.xml`,
     host: site.url,
