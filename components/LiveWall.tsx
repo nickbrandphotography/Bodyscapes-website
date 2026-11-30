@@ -163,6 +163,7 @@ export default function LiveWall({
   const holderRef = useRef<HTMLDivElement>(null);
   const artRef = useRef<HTMLCanvasElement>(null);
   const shadowRef = useRef<HTMLDivElement>(null);
+  const topRef = useRef<HTMLDivElement>(null), bottomRef = useRef<HTMLDivElement>(null);
 
   const [idx, setIdx] = useState(() => Math.max(0, works.findIndex((w) => w.slug === startSlug)));
   const [dist, setDist] = useState(3); // metres
@@ -184,7 +185,7 @@ export default function LiveWall({
     piece: null as Piece | null, dist: 3, q: null as Q | null, qs: null as Q | null, motion: false,
     R0: null as M3 | null, ax: 0, ay: 0, anchored: false, T: I3, w: 0, h: 0, k: 0, bright: 1, visible: true,
     // "follow": the work sits in the middle of the screen until the phone faces a wall; "hung": it stays on the wall
-    mode: "follow" as "follow" | "hung", upSince: 0, offSince: 0, raise: false,
+    mode: "follow" as "follow" | "hung", upSince: 0, offSince: 0, raise: false, lastT: 0,
   });
 
   /* camera */
@@ -267,7 +268,9 @@ export default function LiveWall({
       raf = requestAnimationFrame(loop);
       const s = st.current, p = s.piece, el = holderRef.current;
       if (!p || !el || !s.anchored) return;
-      if (s.q) s.qs = s.qs ? qnlerp(s.qs, s.q, 0.3) : s.q;
+      // smoothing that takes the same time whatever the frame rate (about 50 ms to settle), so slow phones keep up
+      const tNow = performance.now(), dt = Math.min(500, tNow - (s.lastT || tNow)); s.lastT = tNow;
+      if (s.q) s.qs = s.qs ? qnlerp(s.qs, s.q, 1 - Math.exp(-dt / 50)) : s.q;
       const f = focal(), cx = innerWidth / 2, cy = innerHeight / 2, now = performance.now();
       let raise = false;
       if (s.qs) {
@@ -293,11 +296,20 @@ export default function LiveWall({
       const corners = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => applyH(T, x, y));
       const vis = corners.every((c) => c.w > 0.05);
       if (s.mode === "hung" && s.qs) {
-        // the work has been off the screen for a moment (the visitor stood up, turned round, walked to another wall):
-        // bring it back in front of the phone
-        const m = applyH(T, w / 2, h / 2), W = innerWidth, Hh = innerHeight;
-        const off = !vis || m.w <= 0 || m.x < -0.15 * W || m.x > 1.15 * W || m.y < -0.15 * Hh || m.y > 1.15 * Hh;
-        if (off) { s.offSince = s.offSince || now; if (now - s.offSince > 900) { s.mode = "follow"; s.upSince = 0; s.offSince = 0; } }
+        // most of the work has been out of sight for a moment (the visitor stood up, turned round, walked to another
+        // wall): bring it back in front of the phone. "In sight" is the clear part of the screen, between the top bar
+        // and the panel at the bottom, which hides whatever is behind it.
+        const top = topRef.current?.getBoundingClientRect().bottom ?? 0;
+        const bottom = (bottomRef.current?.getBoundingClientRect().top ?? innerHeight) + 40;
+        let seen = 0;
+        if (vis) {
+          const xs = corners.map((c) => c.x), ys = corners.map((c) => c.y);
+          const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+          const iw = Math.max(0, Math.min(x1, innerWidth) - Math.max(x0, 0)), ih = Math.max(0, Math.min(y1, bottom) - Math.max(y0, top));
+          seen = (iw * ih) / Math.max(1, (x1 - x0) * (y1 - y0));
+        }
+        const dragging = g.current.pts.size > 0;
+        if (seen < 0.6 && !dragging) { s.offSince = s.offSince || now; if (now - s.offSince > 700) { s.mode = "follow"; s.upSince = 0; s.offSince = 0; } }
         else s.offSince = 0;
       }
       if (raise !== s.raise) { s.raise = raise; setRaise(raise); }
@@ -524,7 +536,7 @@ export default function LiveWall({
       </div>
 
       {/* top bar */}
-      <div className="absolute inset-x-0 top-0 flex items-start justify-between p-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
+      <div ref={topRef} className="absolute inset-x-0 top-0 flex items-start justify-between p-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
         <button data-ui onClick={onClose} aria-label="Close" className={`${btn} h-11 w-11 text-2xl leading-none`}>×</button>
         <div data-ui className="flex items-center rounded-full bg-black/45 px-1 py-1 text-sm backdrop-blur-md">
           <button aria-label="Closer" onClick={() => setDist((d) => clamp(+(d - 0.25).toFixed(2), D_MIN, D_MAX))} className="h-9 w-9 rounded-full text-lg active:bg-white/20">−</button>
@@ -561,7 +573,7 @@ export default function LiveWall({
       )}
 
       {/* bottom: title, thumbnails, shutter */}
-      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent pt-10"
+      <div ref={bottomRef} className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent pt-10"
         style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}>
         <div className="px-5 text-center">
           <div className="font-serif text-2xl leading-tight drop-shadow">{work.title}</div>
