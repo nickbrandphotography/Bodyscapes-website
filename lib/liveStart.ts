@@ -6,6 +6,7 @@ export type LiveStart = { stream: Promise<MediaStream>; motion: Promise<boolean>
 type IOSOrientation = typeof DeviceOrientationEvent & { requestPermission?: () => Promise<"granted" | "denied"> };
 
 // Local testing only (`npm run dev`, page opened with ?livetest): a room photo stands in for the camera.
+// ?livetest=landscape imitates Firefox on Android, which hands over a landscape picture whatever size is asked for.
 const devTest = () => process.env.NODE_ENV !== "production" && typeof location !== "undefined" && location.search.includes("livetest");
 
 export function liveSupported(): boolean {
@@ -18,7 +19,8 @@ function fakeCamera(): Promise<MediaStream> {
   return new Promise((res, rej) => {
     const img = new Image();
     img.onload = () => {
-      const c = document.createElement("canvas"); c.width = 1080; c.height = 1920;
+      const land = location.search.includes("livetest=landscape");
+      const c = document.createElement("canvas"); c.width = land ? 1920 : 1080; c.height = land ? 1080 : 1920;
       c.style.cssText = "position:fixed;left:-9999px;top:0;width:10px;height:10px";
       document.body.appendChild(c);
       const x = c.getContext("2d")!;
@@ -48,10 +50,11 @@ export function startLive(): LiveStart {
   return { stream: cameraStream(), motion };
 }
 
-/** The back camera. Also used by "Try again" in the live view, which runs inside that tap. */
-export function cameraStream(): Promise<MediaStream> {
+/** The back camera, by default at 1920 x 1080. Also used by "Try again" and to ask again the other way round. */
+export function cameraStream(width = 1920, height = 1080): Promise<MediaStream> {
+  if (devTest()) return fakeCamera();
   return navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    video: { facingMode: { ideal: "environment" }, width: { ideal: width }, height: { ideal: height } },
   });
 }

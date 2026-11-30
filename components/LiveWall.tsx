@@ -111,11 +111,11 @@ async function compose(work: LiveWork, size: string): Promise<Piece> {
 }
 
 /** Draws a picture through a perspective transform by splitting it into small triangles (canvas has no 3D). */
-function warp(ctx: CanvasRenderingContext2D, img: HTMLCanvasElement, T: M3, cssW: number, cssH: number, r: number) {
+function warp(ctx: CanvasRenderingContext2D, img: HTMLCanvasElement, T: M3, cssW: number, cssH: number, r: number, ox = 0, oy = 0) {
   const N = 14, iw = img.width, ih = img.height;
   const P = (i: number, j: number) => {
     const p = applyH(T, (i / N) * cssW, (j / N) * cssH);
-    return { x: p.x * r, y: p.y * r, u: (i / N) * iw, v: (j / N) * ih };
+    return { x: (p.x - ox) * r, y: (p.y - oy) * r, u: (i / N) * iw, v: (j / N) * ih };
   };
   const tri = (a: ReturnType<typeof P>, b: typeof a, c: typeof a) => {
     const cx = (a.x + b.x + c.x) / 3, cy = (a.y + b.y + c.y) / 3, g = (p: typeof a) => {
@@ -178,7 +178,13 @@ export default function LiveWall({
   const [flash, setFlash] = useState(false);
   // camera: waiting for permission, waiting a long time, needs a tap to start (some browsers, e.g. Brave), or running
   const [cam, setCam] = useState<"asking" | "slow" | "tap" | "on">("asking");
-  const [raise, setRaise] = useState(false); // phone pointing at the floor or ceiling, so the work isn't hung yet
+  const [raise, setRaise] = useState(false);
+  // "cover" fills the screen. Some browsers (Firefox on Android) hand over a landscape picture on an upright phone even
+  // when asked otherwise; filling the screen with that would zoom in about four times, so it is shown whole instead.
+  const [fit, setFit] = useState<"cover" | "contain">("cover");
+  const fitRef = useRef<"cover" | "contain">("cover");
+  const [band, setBand] = useState({ x: 0, y: 0 }); // black bars around a picture shown whole, so the work stays inside it
+  const swapTried = useRef(false); // phone pointing at the floor or ceiling, so the work isn't hung yet
 
   const work = works[idx];
   const sizeOf = useCallback((w: LiveWork) => (w.slug === startSlug && startSize ? startSize : w.size), [startSlug, startSize]);
@@ -245,26 +251,50 @@ export default function LiveWall({
     return () => removeEventListener("deviceorientation", onOri);
   }, []);
 
+  // where the work first appears: a little above the middle, or the middle of a camera picture shown whole
+  const homeAt = () => (fitRef.current === "contain" ? innerHeight / 2 : innerHeight / 2 - innerHeight * 0.06);
+
   /* hang the work at the middle of the screen, facing the camera, at the chosen distance ("Hang here") */
   const anchor = useCallback(() => {
     const s = st.current;
-    s.ax = innerWidth / 2; s.ay = innerHeight / 2 - innerHeight * 0.06;
+    s.ax = innerWidth / 2; s.ay = homeAt();
     s.d = null; // taken from the middle of the screen on the next frame
     s.anchored = true; s.mode = "hung"; s.offSince = 0;
   }, []);
   /* show the work in front of the phone, and hang it once the phone faces a wall */
   const begin = useCallback(() => {
     const s = st.current;
-    s.ax = innerWidth / 2; s.ay = innerHeight / 2 - innerHeight * 0.06;
+    s.ax = innerWidth / 2; s.ay = homeAt();
     s.d = null; s.anchored = true; s.mode = "follow"; s.upSince = 0; s.offSince = 0;
   }, []);
 
   /* focal length in screen px, from the video size and how it is scaled to cover the screen */
-  const focal = () => {
+  const layout = () => {
     const v = videoRef.current;
-    const vw = v?.videoWidth || 1080, vh = v?.videoHeight || 1920;
-    const cover = Math.max(innerWidth / vw, innerHeight / vh);
-    return ((Math.max(vw, vh) / 2) / Math.tan(FOV_LONG / 2)) * cover;
+    const vw = v?.videoWidth || 1080, vh = v?.videoHeight || 1920, W = innerWidth, H = innerHeight;
+    const scale = fitRef.current === "cover" ? Math.max(W / vw, H / vh) : Math.min(W / vw, H / vh);
+    const dw = vw * scale, dh = vh * scale, ox = (W - dw) / 2, oy = (H - dh) / 2;
+    // the camera picture's long side normally spans the lens's long side; a landscape picture on an upright phone
+    // (or the reverse) is a crop across the lens's short side, which sees about three quarters as far
+    const matches = (vw >= vh) === (W >= H);
+    const half = matches ? Math.tan(FOV_LONG / 2) : Math.tan(FOV_LONG / 2) * 0.75;
+    return { vw, vh, scale, dw, dh, ox, oy, f: ((Math.max(vw, vh) / 2) / half) * scale };
+  };
+  const focal = () => layout().f;
+  /* the camera picture's shape against the screen's: ask again the other way round once, else show it whole */
+  const checkShape = () => {
+    const v = videoRef.current;
+    if (!v || !v.videoWidth) return;
+    const matches = (v.videoWidth >= v.videoHeight) === (innerWidth >= innerHeight);
+    if (!matches && !swapTried.current) {
+      swapTried.current = true;
+      attach(cameraStream(v.videoHeight, v.videoWidth));
+      return;
+    }
+    const want = matches ? "cover" : "contain";
+    fitRef.current = want; setFit(want);
+    const L = layout();
+    setBand(want === "contain" ? { x: Math.max(0, L.ox), y: Math.max(0, L.oy) } : { x: 0, y: 0 });
   };
 
   /* animation loop */
@@ -276,11 +306,19 @@ export default function LiveWall({
       if (!p || !el || !s.anchored) return;
       // smoothing that takes the same time whatever the frame rate (about 50 ms to settle), so slow phones keep up
       const tNow = performance.now(), dt = Math.min(500, tNow - (s.lastT || tNow)); s.lastT = tNow;
-      if (s.q) s.qs = s.qs ? qnlerp(s.qs, s.q, 1 - Math.exp(-dt / 50)) : s.q;
+      if (s.q) {
+        if (!s.qs) s.qs = s.q;
+        else {
+          const dot = Math.abs(s.qs[0] * s.q[0] + s.qs[1] * s.q[1] + s.qs[2] * s.q[2] + s.qs[3] * s.q[3]);
+          const ang = 2 * Math.acos(Math.min(1, dot)) * 180 / Math.PI; // degrees between shown and measured
+          const tau = ang < 0.6 ? 220 : ang > 4 ? 35 : 220 - ((ang - 0.6) / 3.4) * 185; // ms
+          s.qs = qnlerp(s.qs, s.q, 1 - Math.exp(-dt / tau));
+        }
+      }
       const f = focal(), cx = innerWidth / 2, cy = innerHeight / 2, now = performance.now();
       let raise = false;
       const k = f / (s.dist * 100); // screen px per cm of wall, straight ahead at the set distance
-      const w = p.wCm * k, h = p.hCm * k, homeY = innerHeight / 2 - innerHeight * 0.06;
+      const w = p.wCm * k, h = p.hCm * k, homeY = homeAt();
       // without motion sensors the work simply sits on the screen where it was put
       let T: M3 = [1, 0, s.ax - w / 2, 0, 1, s.ay - h / 2, 0, 0, 1];
       s.RD = null; s.P = null; s.f = f;
@@ -328,8 +366,9 @@ export default function LiveWall({
         // most of the work has been out of sight for a moment (the visitor stood up, turned round, walked to another
         // wall): bring it back in front of the phone. "In sight" is the clear part of the screen, between the top bar
         // and the panel at the bottom, which hides whatever is behind it.
-        const top = topRef.current?.getBoundingClientRect().bottom ?? 0;
-        const bottom = (bottomRef.current?.getBoundingClientRect().top ?? innerHeight) + 40;
+        const Lc = layout(); // with a picture shown whole, only the picture itself counts
+        const top = Math.max(topRef.current?.getBoundingClientRect().bottom ?? 0, Lc.oy);
+        const bottom = Math.min((bottomRef.current?.getBoundingClientRect().top ?? innerHeight) + 40, Lc.oy + Lc.dh);
         let seen = 0;
         if (vis) {
           const xs = corners.map((c) => c.x), ys = corners.map((c) => c.y);
@@ -500,23 +539,23 @@ export default function LiveWall({
     const v = videoRef.current, s = st.current;
     if (!v || !s.piece || v.readyState < 2) return;
     setFlash(true); setTimeout(() => setFlash(false), 180);
-    const vw = v.videoWidth, vh = v.videoHeight, W = innerWidth, H = innerHeight;
-    const cover = Math.max(W / vw, H / vh), r = 1 / cover;
+    const L = layout(), W = innerWidth, H = innerHeight, r = 1 / L.scale;
+    const X0 = Math.max(L.ox, 0), Y0 = Math.max(L.oy, 0), X1 = Math.min(L.ox + L.dw, W), Y1 = Math.min(L.oy + L.dh, H);
     const out = document.createElement("canvas");
-    out.width = Math.round(W * r); out.height = Math.round(H * r);
+    out.width = Math.round((X1 - X0) * r); out.height = Math.round((Y1 - Y0) * r);
     const x = out.getContext("2d")!;
-    x.drawImage(v, (vw - W * r) / 2, (vh - H * r) / 2, W * r, H * r, 0, 0, out.width, out.height);
+    x.drawImage(v, (X0 - L.ox) * r, (Y0 - L.oy) * r, (X1 - X0) * r, (Y1 - Y0) * r, 0, 0, out.width, out.height);
     if (s.visible) {
       const q = [[0, 0], [s.w, 0], [s.w, s.h], [0, s.h]].map(([a, b]) => applyH(s.T, a, b));
       const shadow = (ox: number, oy: number, blur: number, alpha: number) => {
         x.save();
         x.shadowColor = `rgba(0,0,0,${alpha})`; x.shadowBlur = blur * s.k * r; x.shadowOffsetX = ox * s.k * r; x.shadowOffsetY = oy * s.k * r;
         x.fillStyle = "#000"; x.beginPath();
-        q.forEach((p, i) => (i ? x.lineTo(p.x * r, p.y * r) : x.moveTo(p.x * r, p.y * r))); x.closePath(); x.fill();
+        q.forEach((p, i) => (i ? x.lineTo((p.x - X0) * r, (p.y - Y0) * r) : x.moveTo((p.x - X0) * r, (p.y - Y0) * r))); x.closePath(); x.fill();
         x.restore();
       };
       shadow(0.6, 1.8, 3.5, 0.38); shadow(0, 0.3, 0.8, 0.25);
-      warp(x, dimmed(s.piece.canvas, s.bright), s.T, s.w, s.h, r);
+      warp(x, dimmed(s.piece.canvas, s.bright), s.T, s.w, s.h, r, X0, Y0);
     }
     // a discreet caption so the photo says what the work is
     const fs = Math.round(out.width * 0.032), pad = Math.round(fs * 0.9);
@@ -560,15 +599,19 @@ export default function LiveWall({
       onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
 
       <video ref={videoRef} playsInline muted autoPlay
-        onLoadedMetadata={() => { setReady(true); setTimeout(begin, 60); }}
+        onLoadedMetadata={() => { checkShape(); setReady(true); setTimeout(begin, 60); }}
+        onResize={checkShape}
         onPlaying={() => { setCam("on"); setReady(true); }}
-        className="absolute top-0 right-0 bottom-0 left-0 h-full w-full object-cover" />
+        className={`absolute top-0 right-0 bottom-0 left-0 h-full w-full ${fit === "cover" ? "object-cover" : "object-contain"}`} />
 
+      <div className="pointer-events-none absolute top-0 right-0 bottom-0 left-0"
+        style={fit === "contain" ? { clipPath: `inset(${band.y}px ${band.x}px)`, WebkitClipPath: `inset(${band.y}px ${band.x}px)` } : undefined}>
       <div ref={holderRef} className="pointer-events-none absolute left-0 top-0" style={{ transformOrigin: "0 0", willChange: "transform", transition: "opacity 250ms ease" }}>
         <div className="absolute top-0 right-0 bottom-0 left-0" style={{ opacity: fade || !ready ? 0 : 1, transition: "opacity 160ms ease" }}>
           <div ref={shadowRef} className="absolute top-0 right-0 bottom-0 left-0" />
           <canvas ref={artRef} className="absolute top-0 right-0 bottom-0 left-0 h-full w-full" />
         </div>
+      </div>
       </div>
 
       {/* top bar */}
