@@ -11,6 +11,8 @@ export default function ContactForm() {
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
   const [state, setState] = useState<State>("idle");
+  const [website, setWebsite] = useState(""); // spam trap, hidden from people
+  const [problem, setProblem] = useState("");
 
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
@@ -28,15 +30,16 @@ export default function ContactForm() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    setState("sending");
+    setState("sending"); setProblem("");
     try {
-      const res = await fetch("/api/enquiry", {
+      const res = await fetch("/api/enquiry/", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, message, ...ctx }),
+        body: JSON.stringify({ name, email, message, website, page: window.location.pathname, ...ctx }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) { setState("sent"); return; }
-      // Provider not configured (or failed) — fall back to the user's mail client.
+      if (data.error === "missing-fields") { setProblem("Please add your name and a valid email address."); setState("idle"); return; }
+      // Neither saving nor emailing worked: fall back to the visitor's own mail client.
       mailto(); setState("idle");
     } catch {
       mailto(); setState("idle");
@@ -71,6 +74,10 @@ export default function ContactForm() {
         <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)}
           className="w-full border border-line bg-paper px-3 py-3 outline-none focus:border-ink" />
       </label>
+      <label aria-hidden="true" className="absolute -left-[9999px] h-px w-px overflow-hidden">
+        Leave this empty
+        <input tabIndex={-1} autoComplete="off" value={website} onChange={(e) => setWebsite(e.target.value)} />
+      </label>
       <label className="mb-6 block">
         <span className="mb-1 block text-sm text-ink/60">Message</span>
         <textarea rows={5} value={message} onChange={(e) => setMessage(e.target.value)}
@@ -81,6 +88,7 @@ export default function ContactForm() {
         className="w-full border border-ink bg-ink px-6 py-4 text-xs uppercase tracking-widest2 text-paper transition hover:bg-transparent hover:text-ink disabled:opacity-50">
         {state === "sending" ? "Sending…" : "Send enquiry"}
       </button>
+      {problem && <p className="mt-3 text-sm text-red-700" role="alert">{problem}</p>}
       <p className="mt-3 text-xs text-ink/45">No pressure, no sales scripts. Your details are never shared.</p>
     </form>
   );

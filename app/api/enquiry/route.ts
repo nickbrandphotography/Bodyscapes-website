@@ -1,58 +1,31 @@
 import { NextResponse } from "next/server";
+import { cleanEnquiry, emailEnquiry, saveEnquiry } from "@/lib/enquiries";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-type Payload = {
-  name?: string; email?: string; message?: string;
-  work?: string; size?: string; frame?: string; price?: string;
-  type?: string; company?: string;
-};
-
+// An enquiry is only "sent" if it landed somewhere: the database (/admin) or
+// the studio inbox. If neither works the client falls back to the visitor's
+// own email program, so nothing is silently lost.
 export async function POST(req: Request) {
-  let data: Payload;
-  try { data = await req.json(); } catch { return NextResponse.json({ ok: false, error: "bad-request" }, { status: 400 }); }
+  const body = await req.json().catch(() => null);
+  if (!body) return NextResponse.json({ ok: false, error: "bad-request" }, { status: 400 });
 
-  if (!data.name || !data.email) {
+  // Spam trap: a hidden field people never see; bots fill it in. Pretend success.
+  if (String(body.website || "").trim()) return NextResponse.json({ ok: true });
+
+  const d = cleanEnquiry(body);
+  if (!d.name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) {
     return NextResponse.json({ ok: false, error: "missing-fields" }, { status: 422 });
   }
 
-  const apiKey = process.env.RESEND_API_KEY;
-  const to = process.env.ENQUIRY_TO || "studio@fiftypagesofshades.com";
-  const from = process.env.ENQUIRY_FROM || "Fifty Pages of Shades <studio@fiftypagesofshades.com>";
+  let stored = false;
+  try { stored = Boolean(await saveEnquiry(d)); } catch (err) { console.error("[enquiry] STORE FAILED", err); }
+  const emailed = await emailEnquiry(d);
 
-  // No email provider configured yet — tell the client to fall back to mailto.
-  if (!apiKey) {
-    return NextResponse.json({ ok: false, error: "email-not-configured" }, { status: 200 });
+  if (!stored && !emailed) {
+    console.error("[enquiry] LEAD NOT CAPTURED - neither storage nor email worked", d.email);
+    return NextResponse.json({ ok: false, error: "delivery-failed" }, { status: 503 });
   }
-
-  const lines = [
-    data.work ? `Work: ${data.work}` : null,
-    data.work ? `Size: ${data.size ?? "-"}  |  Frame: ${data.frame ?? "-"}  |  Indicative price: ${data.price ? "$" + data.price : "-"}` : null,
-    data.type ? `Enquiry type: ${data.type}` : null,
-    data.company ? `Company: ${data.company}` : null,
-    "",
-    `Name: ${data.name}`,
-    `Email: ${data.email}`,
-    "",
-    data.message || "(no message)",
-  ].filter(Boolean).join("\n");
-
-  try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from, to: [to], reply_to: data.email,
-        subject: data.work ? `Enquiry — ${data.work}` : "Enquiry — Fifty Pages of Shades",
-        text: lines,
-      }),
-    });
-    if (!res.ok) {
-      const detail = await res.text();
-      return NextResponse.json({ ok: false, error: "send-failed", detail }, { status: 502 });
-    }
-    return NextResponse.json({ ok: true });
-  } catch (e) {
-    return NextResponse.json({ ok: false, error: "send-error" }, { status: 502 });
-  }
+  return NextResponse.json({ ok: true, stored, emailed });
 }
