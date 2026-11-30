@@ -44,6 +44,9 @@ const applyH = (m: M3, x: number, y: number) => {
 };
 const cssMatrix = (m: M3) => `matrix3d(${m[0]},${m[3]},0,${m[6]},${m[1]},${m[4]},0,${m[7]},0,0,1,0,${m[2]},${m[5]},0,${m[8]})`;
 const I3: M3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+type V3 = [number, number, number];
+const mulv = (m: M3, v: V3): V3 => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
+const unit = (v: V3): V3 => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 
 /* ---- quaternions, for smoothing the motion sensor ---- */
 const qmul = (a: Q, b: Q): Q => [
@@ -186,6 +189,9 @@ export default function LiveWall({
     R0: null as M3 | null, ax: 0, ay: 0, anchored: false, T: I3, w: 0, h: 0, k: 0, bright: 1, visible: true,
     // "follow": the work sits in the middle of the screen until the phone faces a wall; "hung": it stays on the wall
     mode: "follow" as "follow" | "hung", upSince: 0, offSince: 0, raise: false, lastT: 0,
+    // the work hangs on an upright wall: d is the direction from the phone to its centre (room axes: x east, y north,
+    // z up), P its centre in cm, u and v the wall's right and up directions. RD turns camera directions into room ones.
+    d: null as V3 | null, P: null as V3 | null, u: [1, 0, 0] as V3, RD: null as M3 | null, f: 1,
   });
 
   /* camera */
@@ -243,14 +249,14 @@ export default function LiveWall({
   const anchor = useCallback(() => {
     const s = st.current;
     s.ax = innerWidth / 2; s.ay = innerHeight / 2 - innerHeight * 0.06;
-    s.R0 = s.qs ? qmat(s.qs) : null;
+    s.d = null; // taken from the middle of the screen on the next frame
     s.anchored = true; s.mode = "hung"; s.offSince = 0;
   }, []);
   /* show the work in front of the phone, and hang it once the phone faces a wall */
   const begin = useCallback(() => {
     const s = st.current;
     s.ax = innerWidth / 2; s.ay = innerHeight / 2 - innerHeight * 0.06;
-    s.anchored = true; s.mode = "follow"; s.upSince = 0; s.offSince = 0;
+    s.d = null; s.anchored = true; s.mode = "follow"; s.upSince = 0; s.offSince = 0;
   }, []);
 
   /* focal length in screen px, from the video size and how it is scaled to cover the screen */
@@ -273,26 +279,49 @@ export default function LiveWall({
       if (s.q) s.qs = s.qs ? qnlerp(s.qs, s.q, 1 - Math.exp(-dt / 50)) : s.q;
       const f = focal(), cx = innerWidth / 2, cy = innerHeight / 2, now = performance.now();
       let raise = false;
+      const k = f / (s.dist * 100); // screen px per cm of wall, straight ahead at the set distance
+      const w = p.wCm * k, h = p.hCm * k, homeY = innerHeight / 2 - innerHeight * 0.06;
+      // without motion sensors the work simply sits on the screen where it was put
+      let T: M3 = [1, 0, s.ax - w / 2, 0, 1, s.ay - h / 2, 0, 0, 1];
+      s.RD = null; s.P = null; s.f = f;
       if (s.qs) {
-        const R = qmat(s.qs), elev = Math.asin(clamp(-R[8], -1, 1)); // how far the camera points above or below level
-        if (!s.R0) s.R0 = R;
+        const R = qmat(s.qs), RD = mul3(R, D_FLIP), C = tr3(RD); // camera to room, room to camera
+        const elev = Math.asin(clamp(-R[8], -1, 1)); // how far the camera points above or below level
+        const ray = (x: number, y: number) => unit(mulv(RD, [(x - cx) / f, (y - cy) / f, 1]));
+        // where the phone points, but kept within maxDeg of level, so a work hung while sitting with the phone tipped
+        // down still hangs near eye level and is in view after standing up
+        const aim = (maxDeg: number): V3 => {
+          const r = ray(cx, homeY), hz = Math.hypot(r[0], r[1]) || 1, e = clamp(Math.asin(clamp(r[2], -1, 1)), -maxDeg * Math.PI / 180, maxDeg * Math.PI / 180);
+          return [(r[0] / hz) * Math.cos(e), (r[1] / hz) * Math.cos(e), Math.sin(e)];
+        };
+        s.RD = RD;
         if (s.mode === "follow") {
-          // keep the work in front of the phone until it has faced a wall steadily for half a second, then hang it there
-          s.R0 = R; s.ax = cx; s.ay = innerHeight / 2 - innerHeight * 0.06;
-          if (Math.abs(elev) < FACING) { s.upSince = s.upSince || now; if (now - s.upSince > 500) { s.mode = "hung"; s.offSince = 0; } }
+          // the work stays in front of the phone until it has faced a wall for a moment, then stays on that wall
+          s.d = aim(6);
+          if (Math.abs(elev) < FACING) { s.upSince = s.upSince || now; if (now - s.upSince > 300) { s.mode = "hung"; s.offSince = 0; } }
           else { s.upSince = 0; raise = true; }
         }
+        if (!s.d) s.d = aim(35); // "Hang here": where the phone points
+        const d = s.d, hl = Math.hypot(d[0], d[1]);
+        if (hl > 0.45) {
+          // an upright wall facing the phone at the set distance; the work's edges are level and plumb on it, so it
+          // stays square however the phone is held
+          const n: V3 = [d[0] / hl, d[1] / hl, 0], u: V3 = [n[1], -n[0], 0], D = s.dist * 100 / hl;
+          const P: V3 = [d[0] * D, d[1] * D, d[2] * D];
+          const K: M3 = [f, 0, cx, 0, f, cy, 0, 0, 1], KC = mul3(K, C);
+          const Ku = mulv(KC, u), Kv = mulv(KC, [0, 0, 1]), KP = mulv(KC, P);
+          const a = (w / 2) / k, b = (h / 2) / k;
+          T = [
+            Ku[0] / k, -Kv[0] / k, KP[0] - a * Ku[0] + b * Kv[0],
+            Ku[1] / k, -Kv[1] / k, KP[1] - a * Ku[1] + b * Kv[1],
+            Ku[2] / k, -Kv[2] / k, KP[2] - a * Ku[2] + b * Kv[2],
+          ];
+          s.P = P; s.u = u;
+        } else {
+          // pointing almost straight at the floor or ceiling: no wall to hang it on, so keep it in front of the phone
+          T = [1, 0, cx - w / 2, 0, 1, homeY - h / 2, 0, 0, 1];
+        }
       }
-      const k = f / (s.dist * 100); // screen px per cm of wall
-      const w = p.wCm * k, h = p.hCm * k;
-      let H = I3;
-      if (s.R0 && s.qs) {
-        const M = mul3(mul3(D_FLIP, mul3(tr3(qmat(s.qs)), s.R0)), D_FLIP);
-        const K = [f, 0, cx, 0, f, cy, 0, 0, 1], Ki = inv3(K);
-        H = mul3(mul3(K, M), Ki);
-      }
-      const x0 = s.ax - w / 2, y0 = s.ay - h / 2;
-      const T = mul3(H, [1, 0, x0, 0, 1, y0, 0, 0, 1]);
       const corners = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => applyH(T, x, y));
       const vis = corners.every((c) => c.w > 0.05);
       if (s.mode === "hung" && s.qs) {
@@ -317,7 +346,7 @@ export default function LiveWall({
       el.style.width = w + "px"; el.style.height = h + "px";
       el.style.transform = cssMatrix(T);
       el.style.visibility = vis ? "visible" : "hidden";
-      el.style.opacity = raise ? "0.35" : "1";
+
       const sh = shadowRef.current;
       if (sh) sh.style.boxShadow = `${0.6 * k}px ${1.8 * k}px ${3.5 * k}px rgba(0,0,0,0.38), 0 ${0.3 * k}px ${0.8 * k}px rgba(0,0,0,0.25)`;
       if (artRef.current) artRef.current.style.filter = `brightness(${s.bright.toFixed(3)})`;
@@ -406,11 +435,17 @@ export default function LiveWall({
   const g = useRef({
     pts: new Map<number, { x: number; y: number }>(), x: 0, y: 0, t: 0, onArt: false, ax: 0, ay: 0,
     pinch: 0, pinchDist: 2, moved: false,
+    Ti: I3, P: null as V3 | null, u: [1, 0, 0] as V3, k: 1, d: null as V3 | null,
   });
-  const toWall = (x: number, y: number) => {
-    // a screen point, back on the wall picture as it was when hung
-    const s = st.current, H = mul3(s.T, [1, 0, -(s.ax - s.w / 2), 0, 1, -(s.ay - s.h / 2), 0, 0, 1]);
-    return applyH(inv3(H), x, y);
+  // a screen point, on the work's own picture (px across and down from its top-left corner) as it was at touch-down
+  const onPic = (Ti: M3, x: number, y: number) => applyH(Ti, x, y);
+  const dragTo = (x: number, y: number) => {
+    const G = g.current, s = st.current, a = onPic(G.Ti, G.x, G.y), b = onPic(G.Ti, x, y);
+    const dx = b.x - a.x, dy = b.y - a.y;
+    if (G.P) {
+      const cm = 1 / G.k, P: V3 = [G.P[0] + dx * cm * G.u[0], G.P[1] + dx * cm * G.u[1], G.P[2] - dy * cm];
+      s.d = unit(P);
+    } else { s.ax = G.ax + dx; s.ay = G.ay + dy; }
   };
   const onDown = (e: Pt) => {
     const G = g.current;
@@ -418,13 +453,15 @@ export default function LiveWall({
     G.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try { (e.target as Element & { setPointerCapture?: (id: number) => void })?.setPointerCapture?.(e.pointerId); } catch { /* touch fallback */ }
     if (G.pts.size === 1) {
-      const s = st.current, p = toWall(e.clientX, e.clientY);
-      G.onArt = Math.abs(p.x - s.ax) < s.w / 2 && Math.abs(p.y - s.ay) < s.h / 2;
+      const s = st.current, Ti = inv3(s.T), p = onPic(Ti, e.clientX, e.clientY);
+      G.onArt = p.w > 0 && p.x >= 0 && p.x <= s.w && p.y >= 0 && p.y <= s.h;
       G.x = e.clientX; G.y = e.clientY; G.t = performance.now(); G.ax = s.ax; G.ay = s.ay; G.moved = false;
+      G.Ti = Ti; G.P = s.P; G.u = s.u; G.k = s.k; G.d = s.d;
+      if (G.onArt && s.mode === "follow") { s.mode = "hung"; s.offSince = 0; } // touching it hangs it where it is
     } else if (G.pts.size === 2) {
       const [a, b] = [...G.pts.values()];
       G.pinch = Math.hypot(a.x - b.x, a.y - b.y); G.pinchDist = st.current.dist;
-      st.current.ax = G.ax; st.current.ay = G.ay; // a pinch is not a move
+      st.current.ax = G.ax; st.current.ay = G.ay; if (G.d) st.current.d = G.d; // a pinch is not a move
     }
   };
   const onMove = (e: Pt) => {
@@ -437,9 +474,8 @@ export default function LiveWall({
       return;
     }
     if (G.onArt) {
-      const s = st.current, p0 = toWall(G.x, G.y), p1 = toWall(e.clientX, e.clientY);
       if (Math.hypot(e.clientX - G.x, e.clientY - G.y) > 6) G.moved = true;
-      s.ax = G.ax + (p1.x - p0.x); s.ay = G.ay + (p1.y - p0.y);
+      dragTo(e.clientX, e.clientY);
     }
   };
   const onUp = (e: Pt) => {
@@ -451,7 +487,7 @@ export default function LiveWall({
     const dx = e.clientX - G.x, dy = e.clientY - G.y, dt = performance.now() - G.t;
     const flick = Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.4 && (dt < 350 || !G.onArt);
     if (flick) {
-      if (G.onArt) { st.current.ax = G.ax; st.current.ay = G.ay; } // it was a swipe, not a move
+      if (G.onArt) { st.current.ax = G.ax; st.current.ay = G.ay; if (G.d) st.current.d = G.d; } // a swipe, not a move
       go(dx < 0 ? 1 : -1);
     }
   };
