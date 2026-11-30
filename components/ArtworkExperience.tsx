@@ -131,8 +131,8 @@ export default function ArtworkExperience({
           {canLive ? (
             <div className="mt-3 grid grid-cols-[1.4fr_1fr] gap-2">
               <button onClick={() => setLive(startLive())}
-                className="flex items-center justify-center gap-2 border border-ink px-4 py-4 text-xs uppercase tracking-widest2 text-ink transition hover:bg-ink hover:text-paper">
-                <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>
+                className="flex items-center justify-center border border-ink px-4 py-4 text-xs uppercase tracking-widest2 text-ink transition hover:bg-ink hover:text-paper">
+                <svg aria-hidden className="mr-2 flex-none" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>
                 Live on your wall
               </button>
               <a href={`/view-on-your-wall/?work=${encodeURIComponent(artwork.slug)}`}

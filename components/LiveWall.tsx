@@ -150,7 +150,9 @@ function dimmed(src: HTMLCanvasElement, f: number) {
   return c;
 }
 
-type Shot = { url: string; file: File };
+type Shot = { url: string; file: File; share: boolean };
+type Pt = { pointerId: number; clientX: number; clientY: number; target: EventTarget | null };
+const isUI = (t: EventTarget | null) => !!(t as Element | null)?.closest?.("[data-ui]");
 
 export default function LiveWall({
   start, works, startSlug, startSize, onClose,
@@ -316,6 +318,28 @@ export default function LiveWall({
 
   const go = useCallback((step: number) => { setIdx((i) => (i + step + works.length) % works.length); setHint(false); }, [works.length]);
 
+  /* touch fallback for older iPhones (before iOS 13) that have no pointer events */
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || "PointerEvent" in window) return;
+    const each = (fn: (p: Pt) => void) => (e: TouchEvent) => {
+      if (isUI(e.target)) return;
+      e.preventDefault();
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        fn({ pointerId: t.identifier, clientX: t.clientX, clientY: t.clientY, target: e.target });
+      }
+    };
+    const down = each((p) => onDownRef.current(p)), move = each((p) => onMoveRef.current(p)), up = each((p) => onUpRef.current(p));
+    const o = { passive: false } as AddEventListenerOptions;
+    root.addEventListener("touchstart", down, o); root.addEventListener("touchmove", move, o);
+    root.addEventListener("touchend", up, o); root.addEventListener("touchcancel", up, o);
+    return () => {
+      root.removeEventListener("touchstart", down); root.removeEventListener("touchmove", move);
+      root.removeEventListener("touchend", up); root.removeEventListener("touchcancel", up);
+    };
+  }, []);
+
   /* gestures: swipe for the next work, drag the work to move it, pinch to set the distance */
   const g = useRef({
     pts: new Map<number, { x: number; y: number }>(), x: 0, y: 0, t: 0, onArt: false, ax: 0, ay: 0,
@@ -326,10 +350,11 @@ export default function LiveWall({
     const s = st.current, H = mul3(s.T, [1, 0, -(s.ax - s.w / 2), 0, 1, -(s.ay - s.h / 2), 0, 0, 1]);
     return applyH(inv3(H), x, y);
   };
-  const onDown = (e: React.PointerEvent) => {
+  const onDown = (e: Pt) => {
     const G = g.current;
+    if (isUI(e.target)) return;
     G.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    (e.target as Element).setPointerCapture?.(e.pointerId);
+    try { (e.target as Element & { setPointerCapture?: (id: number) => void })?.setPointerCapture?.(e.pointerId); } catch { /* touch fallback */ }
     if (G.pts.size === 1) {
       const s = st.current, p = toWall(e.clientX, e.clientY);
       G.onArt = Math.abs(p.x - s.ax) < s.w / 2 && Math.abs(p.y - s.ay) < s.h / 2;
@@ -340,7 +365,7 @@ export default function LiveWall({
       st.current.ax = G.ax; st.current.ay = G.ay; // a pinch is not a move
     }
   };
-  const onMove = (e: React.PointerEvent) => {
+  const onMove = (e: Pt) => {
     const G = g.current;
     if (!G.pts.has(e.pointerId)) return;
     G.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -355,7 +380,7 @@ export default function LiveWall({
       s.ax = G.ax + (p1.x - p0.x); s.ay = G.ay + (p1.y - p0.y);
     }
   };
-  const onUp = (e: React.PointerEvent) => {
+  const onUp = (e: Pt) => {
     const G = g.current;
     if (!G.pts.has(e.pointerId)) return;
     const n = G.pts.size;
@@ -368,6 +393,9 @@ export default function LiveWall({
       go(dx < 0 ? 1 : -1);
     }
   };
+
+  const onDownRef = useRef(onDown), onMoveRef = useRef(onMove), onUpRef = useRef(onUp);
+  onDownRef.current = onDown; onMoveRef.current = onMove; onUpRef.current = onUp;
 
   /* take the photo: the camera picture as the screen shows it, with the work drawn in */
   async function capture() {
@@ -406,46 +434,49 @@ export default function LiveWall({
     x.globalAlpha = 1;
     const blob: Blob | null = await new Promise((res) => out.toBlob(res, "image/jpeg", 0.92));
     if (!blob) return;
-    const file = new File([blob], `${work.slug}-on-my-wall.jpg`, { type: "image/jpeg" });
-    setShot({ url: URL.createObjectURL(blob), file });
+    const name = `${work.slug}-on-my-wall.jpg`;
+    let file: File;
+    try { file = new File([blob], name, { type: "image/jpeg" }); } catch { file = Object.assign(blob, { name, lastModified: Date.now() }) as File; }
+    const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+    let share = false;
+    try { share = !!nav.canShare?.({ files: [file] }); } catch { share = false; }
+    setShot({ url: URL.createObjectURL(blob), file, share });
   }
 
   async function saveShot() {
     if (!shot) return;
-    const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
-    if (nav.canShare?.({ files: [shot.file] })) {
-      try { await nav.share({ files: [shot.file], title: work.title }); return; } catch (e) { if ((e as DOMException).name === "AbortError") return; }
+    if (shot.share) {
+      try { await navigator.share({ files: [shot.file], title: work.title }); return; } catch (e) { if ((e as DOMException).name === "AbortError") return; }
     }
     const a = document.createElement("a"); a.href = shot.url; a.download = shot.file.name; a.click();
   }
 
   const closeShot = () => { if (shot) URL.revokeObjectURL(shot.url); setShot(null); };
 
-  const stop = (e: React.PointerEvent) => e.stopPropagation();
   const btn = "flex items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md active:scale-95 transition";
 
   return (
     <div ref={rootRef} role="dialog" aria-modal="true" aria-label="Live on your wall"
-      className="fixed inset-0 z-[200] select-none overflow-hidden bg-black text-white"
+      className="fixed top-0 right-0 bottom-0 left-0 z-[200] select-none overflow-hidden bg-black text-white"
       style={{ touchAction: "none", height: "100dvh" }}
       onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
 
       <video ref={videoRef} playsInline muted autoPlay
         onLoadedMetadata={() => { setReady(true); setTimeout(anchor, 60); }}
-        className="absolute inset-0 h-full w-full object-cover" />
+        className="absolute top-0 right-0 bottom-0 left-0 h-full w-full object-cover" />
 
       <div ref={holderRef} className="pointer-events-none absolute left-0 top-0"
         style={{ transformOrigin: "0 0", willChange: "transform", opacity: fade || !ready ? 0 : 1, transition: "opacity 160ms ease" }}>
-        <div ref={shadowRef} className="absolute inset-0" />
-        <canvas ref={artRef} className="absolute inset-0 h-full w-full" />
+        <div ref={shadowRef} className="absolute top-0 right-0 bottom-0 left-0" />
+        <canvas ref={artRef} className="absolute top-0 right-0 bottom-0 left-0 h-full w-full" />
       </div>
 
       {/* top bar */}
       <div className="absolute inset-x-0 top-0 flex items-start justify-between p-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
-        <button onPointerDown={stop} onClick={onClose} aria-label="Close" className={`${btn} h-11 w-11 text-2xl leading-none`}>×</button>
-        <div onPointerDown={stop} className="flex items-center gap-1 rounded-full bg-black/45 px-1 py-1 text-sm backdrop-blur-md">
+        <button data-ui onClick={onClose} aria-label="Close" className={`${btn} h-11 w-11 text-2xl leading-none`}>×</button>
+        <div data-ui className="flex items-center rounded-full bg-black/45 px-1 py-1 text-sm backdrop-blur-md">
           <button aria-label="Closer" onClick={() => setDist((d) => clamp(+(d - 0.25).toFixed(2), D_MIN, D_MAX))} className="h-9 w-9 rounded-full text-lg active:bg-white/20">−</button>
-          <span className="min-w-[7.5rem] text-center tabular-nums">{dist.toFixed(1)} m from wall</span>
+          <span className="mx-1 min-w-[7.5rem] text-center tabular-nums">{dist.toFixed(1)} m from wall</span>
           <button aria-label="Further" onClick={() => setDist((d) => clamp(+(d + 0.25).toFixed(2), D_MIN, D_MAX))} className="h-9 w-9 rounded-full text-lg active:bg-white/20">+</button>
         </div>
       </div>
@@ -464,30 +495,30 @@ export default function LiveWall({
           <div className="font-serif text-2xl leading-tight drop-shadow">{work.title}</div>
           <div className="mt-0.5 text-xs uppercase tracking-widest2 text-white/75">{sizeText(sizeOf(work))} · Oak shadow frame</div>
         </div>
-        <div onPointerDown={stop} className="mt-3 flex gap-2 overflow-x-auto px-5 pb-1" style={{ touchAction: "pan-x", scrollbarWidth: "none" }}>
+        <div data-ui className="mt-3 flex overflow-x-auto px-5 pb-1" style={{ touchAction: "pan-x", scrollbarWidth: "none" }}>
           {works.map((w, i) => (
             <button key={w.slug} onClick={() => setIdx(i)} aria-label={w.title}
-              className={`h-12 w-12 flex-none overflow-hidden rounded-md border-2 transition ${i === idx ? "border-white" : "border-transparent opacity-70"}`}>
+              className={`mr-2 h-12 w-12 flex-none overflow-hidden rounded-md border-2 transition ${i === idx ? "border-white" : "border-transparent opacity-70"}`}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={w.thumb} alt="" className="h-full w-full object-cover" draggable={false} />
             </button>
           ))}
         </div>
         <div className="mt-3 flex items-center justify-between px-8">
-          <button onPointerDown={stop} onClick={() => go(-1)} aria-label="Previous work" className={`${btn} h-11 w-11 text-xl`}>‹</button>
-          <div className="flex items-center gap-6">
-            <button onPointerDown={stop} onClick={anchor} className={`${btn} h-11 px-4 text-xs uppercase tracking-widest2`}>Hang here</button>
-            <button onPointerDown={stop} onClick={capture} aria-label="Take photo"
+          <button data-ui onClick={() => go(-1)} aria-label="Previous work" className={`${btn} h-11 w-11 text-xl`}>‹</button>
+          <div className="flex items-center">
+            <button data-ui onClick={anchor} className={`${btn} mr-6 h-11 px-4 text-xs uppercase tracking-widest2`}>Hang here</button>
+            <button data-ui onClick={capture} aria-label="Take photo"
               className="h-[72px] w-[72px] rounded-full border-4 border-white bg-white/25 active:scale-95 transition" />
           </div>
-          <button onPointerDown={stop} onClick={() => go(1)} aria-label="Next work" className={`${btn} h-11 w-11 text-xl`}>›</button>
+          <button data-ui onClick={() => go(1)} aria-label="Next work" className={`${btn} h-11 w-11 text-xl`}>›</button>
         </div>
       </div>
 
-      {flash && <div className="pointer-events-none absolute inset-0 bg-white/80" />}
+      {flash && <div className="pointer-events-none absolute top-0 right-0 bottom-0 left-0 bg-white/80" />}
 
       {error && (
-        <div onPointerDown={stop} className="absolute inset-0 flex items-center justify-center bg-black/90 p-8 text-center">
+        <div data-ui className="absolute top-0 right-0 bottom-0 left-0 flex items-center justify-center bg-black/90 p-8 text-center">
           <div className="max-w-sm">
             <p className="font-serif text-2xl">Live view isn&rsquo;t available</p>
             <p className="mt-3 text-sm text-white/75">{error}</p>
@@ -499,13 +530,14 @@ export default function LiveWall({
       )}
 
       {shot && (
-        <div onPointerDown={stop} className="absolute inset-0 flex flex-col bg-black">
+        <div data-ui className="absolute top-0 right-0 bottom-0 left-0 flex flex-col bg-black">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={shot.url} alt={`${work.title} on your wall`} className="min-h-0 flex-1 object-contain" />
-          <div className="flex gap-3 p-4" style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}>
-            <button onClick={closeShot} className="flex-1 border border-white/60 px-4 py-4 text-xs uppercase tracking-widest2">Back</button>
+          <div className="flex p-4" style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}>
+            <button onClick={closeShot} className="mr-3 flex-1 border border-white/60 px-4 py-4 text-xs uppercase tracking-widest2">Back</button>
             <button onClick={saveShot} className="flex-1 bg-white px-4 py-4 text-xs uppercase tracking-widest2 text-black">Save or share</button>
           </div>
+          {!shot.share && <p className="-mt-1 pb-3 text-center text-xs text-white/60">Or press and hold the photo to save it.</p>}
           <a href={`/artworks/${work.slug}/`} className="pb-5 text-center text-xs uppercase tracking-widest2 text-white/70">
             View or enquire about this work
           </a>
