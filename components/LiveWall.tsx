@@ -6,7 +6,7 @@
 // The camera picture never leaves the phone.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LiveStart } from "@/lib/liveStart";
+import { cameraStream, type LiveStart } from "@/lib/liveStart";
 
 export type LiveWork = {
   slug: string; title: string; image: string; thumb: string; pixels: { w: number; h: number }; size: string;
@@ -21,6 +21,7 @@ const FOV_LONG = (65 * Math.PI) / 180;
 const FRAME_CM = 1.0; // oak shadow frame: 7 mm oak + 3 mm gap
 const SLICE = 56; // px of oak and gap around the edge of /brand/frame-oak.png
 const D_MIN = 0.6, D_MAX = 8; // metres
+const FACING = (35 * Math.PI) / 180; // the phone counts as facing a wall when it points within 35° of level
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const nums = (s: string) => (s.match(/\d+(\.\d+)?/g) || []).map(Number);
@@ -171,6 +172,9 @@ export default function LiveWall({
   const [hint, setHint] = useState(true);
   const [shot, setShot] = useState<Shot | null>(null);
   const [flash, setFlash] = useState(false);
+  // camera: waiting for permission, waiting a long time, needs a tap to start (some browsers, e.g. Brave), or running
+  const [cam, setCam] = useState<"asking" | "slow" | "tap" | "on">("asking");
+  const [raise, setRaise] = useState(false); // phone pointing at the floor or ceiling, so the work isn't hung yet
 
   const work = works[idx];
   const sizeOf = useCallback((w: LiveWork) => (w.slug === startSlug && startSize ? startSize : w.size), [startSlug, startSize]);
@@ -179,25 +183,45 @@ export default function LiveWall({
   const st = useRef({
     piece: null as Piece | null, dist: 3, q: null as Q | null, qs: null as Q | null, motion: false,
     R0: null as M3 | null, ax: 0, ay: 0, anchored: false, T: I3, w: 0, h: 0, k: 0, bright: 1, visible: true,
+    // "follow": the work sits in the middle of the screen until the phone faces a wall; "hung": it stays on the wall
+    mode: "follow" as "follow" | "hung", upSince: 0, offSince: 0, raise: false,
   });
 
   /* camera */
-  useEffect(() => {
-    let stream: MediaStream | null = null, dead = false;
-    start.stream.then((s) => {
-      if (dead) { s.getTracks().forEach((t) => t.stop()); return; }
-      stream = s;
+  const streamRef = useRef<MediaStream | null>(null), deadRef = useRef(false);
+  const play = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.play().then(() => setCam("on")).catch(() => setCam("tap"));
+  }, []);
+  const attach = useCallback((p: Promise<MediaStream>) => {
+    setCam("asking");
+    const slow = setTimeout(() => setCam((c) => (c === "asking" ? "slow" : c)), 2000);
+    p.then((s) => {
+      clearTimeout(slow);
+      if (deadRef.current) { s.getTracks().forEach((t) => t.stop()); return; }
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = s;
       const v = videoRef.current!;
+      v.muted = true; v.setAttribute("playsinline", ""); v.setAttribute("muted", "");
       v.srcObject = s;
-      v.play().catch(() => {});
+      play();
+      // a browser that won't let the video start by itself gets a "Tap to start the camera" button
+      setTimeout(() => { if (!deadRef.current && (v.paused || v.readyState < 2)) setCam("tap"); }, 2500);
     }).catch((e: DOMException) => {
+      clearTimeout(slow);
       setError(e?.name === "NotAllowedError" || e?.name === "SecurityError"
-        ? "Camera access is turned off for this site. Allow the camera in your browser settings, then try again."
+        ? "Camera access is turned off for this site. Allow the camera for this site in your browser settings, then try again."
         : "We couldn't start your camera on this device.");
     });
+  }, [play]);
+  useEffect(() => {
+    deadRef.current = false;
+    attach(start.stream);
     start.motion.then((ok) => { st.current.motion = ok; });
-    return () => { dead = true; stream?.getTracks().forEach((t) => t.stop()); };
-  }, [start]);
+    return () => { deadRef.current = true; streamRef.current?.getTracks().forEach((t) => t.stop()); streamRef.current = null; };
+  }, [start, attach]);
+  const retry = () => { setError(null); attach(cameraStream()); };
 
   /* motion sensor */
   useEffect(() => {
@@ -214,12 +238,18 @@ export default function LiveWall({
     return () => removeEventListener("deviceorientation", onOri);
   }, []);
 
-  /* hang the work at the middle of the screen, facing the camera, at the chosen distance */
+  /* hang the work at the middle of the screen, facing the camera, at the chosen distance ("Hang here") */
   const anchor = useCallback(() => {
     const s = st.current;
     s.ax = innerWidth / 2; s.ay = innerHeight / 2 - innerHeight * 0.06;
     s.R0 = s.qs ? qmat(s.qs) : null;
-    s.anchored = true;
+    s.anchored = true; s.mode = "hung"; s.offSince = 0;
+  }, []);
+  /* show the work in front of the phone, and hang it once the phone faces a wall */
+  const begin = useCallback(() => {
+    const s = st.current;
+    s.ax = innerWidth / 2; s.ay = innerHeight / 2 - innerHeight * 0.06;
+    s.anchored = true; s.mode = "follow"; s.upSince = 0; s.offSince = 0;
   }, []);
 
   /* focal length in screen px, from the video size and how it is scaled to cover the screen */
@@ -238,8 +268,18 @@ export default function LiveWall({
       const s = st.current, p = s.piece, el = holderRef.current;
       if (!p || !el || !s.anchored) return;
       if (s.q) s.qs = s.qs ? qnlerp(s.qs, s.q, 0.3) : s.q;
-      if (!s.R0 && s.qs) s.R0 = qmat(s.qs);
-      const f = focal(), cx = innerWidth / 2, cy = innerHeight / 2;
+      const f = focal(), cx = innerWidth / 2, cy = innerHeight / 2, now = performance.now();
+      let raise = false;
+      if (s.qs) {
+        const R = qmat(s.qs), elev = Math.asin(clamp(-R[8], -1, 1)); // how far the camera points above or below level
+        if (!s.R0) s.R0 = R;
+        if (s.mode === "follow") {
+          // keep the work in front of the phone until it has faced a wall steadily for half a second, then hang it there
+          s.R0 = R; s.ax = cx; s.ay = innerHeight / 2 - innerHeight * 0.06;
+          if (Math.abs(elev) < FACING) { s.upSince = s.upSince || now; if (now - s.upSince > 500) { s.mode = "hung"; s.offSince = 0; } }
+          else { s.upSince = 0; raise = true; }
+        }
+      }
       const k = f / (s.dist * 100); // screen px per cm of wall
       const w = p.wCm * k, h = p.hCm * k;
       let H = I3;
@@ -252,10 +292,20 @@ export default function LiveWall({
       const T = mul3(H, [1, 0, x0, 0, 1, y0, 0, 0, 1]);
       const corners = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => applyH(T, x, y));
       const vis = corners.every((c) => c.w > 0.05);
+      if (s.mode === "hung" && s.qs) {
+        // the work has been off the screen for a moment (the visitor stood up, turned round, walked to another wall):
+        // bring it back in front of the phone
+        const m = applyH(T, w / 2, h / 2), W = innerWidth, Hh = innerHeight;
+        const off = !vis || m.w <= 0 || m.x < -0.15 * W || m.x > 1.15 * W || m.y < -0.15 * Hh || m.y > 1.15 * Hh;
+        if (off) { s.offSince = s.offSince || now; if (now - s.offSince > 900) { s.mode = "follow"; s.upSince = 0; s.offSince = 0; } }
+        else s.offSince = 0;
+      }
+      if (raise !== s.raise) { s.raise = raise; setRaise(raise); }
       s.T = T; s.w = w; s.h = h; s.k = k; s.visible = vis;
       el.style.width = w + "px"; el.style.height = h + "px";
       el.style.transform = cssMatrix(T);
       el.style.visibility = vis ? "visible" : "hidden";
+      el.style.opacity = raise ? "0.35" : "1";
       const sh = shadowRef.current;
       if (sh) sh.style.boxShadow = `${0.6 * k}px ${1.8 * k}px ${3.5 * k}px rgba(0,0,0,0.38), 0 ${0.3 * k}px ${0.8 * k}px rgba(0,0,0,0.25)`;
       if (artRef.current) artRef.current.style.filter = `brightness(${s.bright.toFixed(3)})`;
@@ -306,7 +356,7 @@ export default function LiveWall({
     const prev = document.documentElement.style.overflow;
     document.documentElement.style.overflow = "hidden";
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    const turn = () => setTimeout(anchor, 300);
+    const turn = () => setTimeout(begin, 300);
     addEventListener("keydown", key);
     addEventListener("orientationchange", turn);
     const t = setTimeout(() => setHint(false), 6000);
@@ -314,7 +364,7 @@ export default function LiveWall({
       document.documentElement.style.overflow = prev;
       removeEventListener("keydown", key); removeEventListener("orientationchange", turn); clearTimeout(t);
     };
-  }, [onClose, anchor]);
+  }, [onClose, begin]);
 
   const go = useCallback((step: number) => { setIdx((i) => (i + step + works.length) % works.length); setHint(false); }, [works.length]);
 
@@ -462,13 +512,15 @@ export default function LiveWall({
       onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
 
       <video ref={videoRef} playsInline muted autoPlay
-        onLoadedMetadata={() => { setReady(true); setTimeout(anchor, 60); }}
+        onLoadedMetadata={() => { setReady(true); setTimeout(begin, 60); }}
+        onPlaying={() => { setCam("on"); setReady(true); }}
         className="absolute top-0 right-0 bottom-0 left-0 h-full w-full object-cover" />
 
-      <div ref={holderRef} className="pointer-events-none absolute left-0 top-0"
-        style={{ transformOrigin: "0 0", willChange: "transform", opacity: fade || !ready ? 0 : 1, transition: "opacity 160ms ease" }}>
-        <div ref={shadowRef} className="absolute top-0 right-0 bottom-0 left-0" />
-        <canvas ref={artRef} className="absolute top-0 right-0 bottom-0 left-0 h-full w-full" />
+      <div ref={holderRef} className="pointer-events-none absolute left-0 top-0" style={{ transformOrigin: "0 0", willChange: "transform", transition: "opacity 250ms ease" }}>
+        <div className="absolute top-0 right-0 bottom-0 left-0" style={{ opacity: fade || !ready ? 0 : 1, transition: "opacity 160ms ease" }}>
+          <div ref={shadowRef} className="absolute top-0 right-0 bottom-0 left-0" />
+          <canvas ref={artRef} className="absolute top-0 right-0 bottom-0 left-0 h-full w-full" />
+        </div>
       </div>
 
       {/* top bar */}
@@ -481,7 +533,27 @@ export default function LiveWall({
         </div>
       </div>
 
-      {hint && ready && !error && (
+      {cam === "slow" && !error && (
+        <div className="pointer-events-none absolute inset-x-6 top-1/3 mx-auto max-w-sm text-center text-sm leading-snug text-white/85">
+          Starting the camera&hellip;<br />If your browser asks, tap <b>Allow</b>.
+        </div>
+      )}
+
+      {cam === "tap" && !error && (
+        <div data-ui className="absolute top-0 right-0 bottom-0 left-0 z-10 flex items-center justify-center bg-black/60 p-8">
+          <button onClick={play} className="border border-white bg-white px-8 py-5 text-xs uppercase tracking-widest2 text-black">
+            Tap to start the camera
+          </button>
+        </div>
+      )}
+
+      {raise && ready && cam === "on" && !error && (
+        <div className="pointer-events-none absolute inset-x-6 top-24 mx-auto max-w-sm rounded-xl bg-black/50 px-4 py-3 text-center text-sm leading-snug backdrop-blur-md">
+          Hold your phone up, facing the wall.
+        </div>
+      )}
+
+      {hint && !raise && ready && cam === "on" && !error && (
         <div className="pointer-events-none absolute inset-x-6 top-24 mx-auto max-w-sm rounded-xl bg-black/50 px-4 py-3 text-center text-sm leading-snug backdrop-blur-md">
           Stand back and point your phone straight at the wall. Set how far away you are for true size.
           <br />Swipe for the next work. Drag it to move it.
@@ -524,6 +596,7 @@ export default function LiveWall({
             <p className="mt-3 text-sm text-white/75">{error}</p>
             <a href={`/view-on-your-wall/?work=${encodeURIComponent(work.slug)}`}
               className="mt-6 block border border-white px-6 py-4 text-xs uppercase tracking-widest2">Use a photo of your wall instead</a>
+            <button onClick={retry} className="mt-3 block w-full border border-white/50 px-6 py-4 text-xs uppercase tracking-widest2">Try again</button>
             <button onClick={onClose} className="mt-3 block w-full px-6 py-3 text-xs uppercase tracking-widest2 text-white/70">Close</button>
           </div>
         </div>

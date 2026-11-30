@@ -45,9 +45,13 @@ export function startLive(): LiveStart {
     : typeof DOE.requestPermission === "function"
       ? DOE.requestPermission().then((r) => r === "granted").catch(() => false)
       : Promise.resolve(true);
-  const stream = navigator.mediaDevices.getUserMedia({
+  return { stream: cameraStream(), motion };
+}
+
+/** The back camera. Also used by "Try again" in the live view, which runs inside that tap. */
+export function cameraStream(): Promise<MediaStream> {
+  return navigator.mediaDevices.getUserMedia({
     audio: false,
     video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
   });
-  return { stream, motion };
 }
