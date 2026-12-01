@@ -228,9 +228,10 @@ export default function LiveWall({
       setTimeout(() => { if (!deadRef.current && (v.paused || v.readyState < 2)) setCam("tap"); }, 2500);
     }).catch((e: DOMException) => {
       clearTimeout(slow);
-      setError(e?.name === "NotAllowedError" || e?.name === "SecurityError"
+      setError((e?.name === "NotAllowedError" || e?.name === "SecurityError"
         ? "Camera access is turned off for this site. Allow the camera for this site in your browser settings, then try again."
-        : "We couldn't start your camera on this device.");
+        : e?.name === "NotReadableError" ? "Another app or browser tab is using the camera. Close it, then try again."
+        : "We couldn't start your camera on this device.") + ` (${e?.name || e?.message || "unknown"})`);
     });
   }, [play]);
   useEffect(() => {

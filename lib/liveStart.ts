@@ -54,8 +54,10 @@ export function startLive(): LiveStart {
  *  Also used by "Try again" and to ask again the other way round. */
 export function cameraStream(width = 1920, height = 1440): Promise<MediaStream> {
   if (devTest()) return fakeCamera();
-  return navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: { facingMode: { ideal: "environment" }, width: { ideal: width }, height: { ideal: height } },
-  });
+  const ask = (video: MediaTrackConstraints | boolean) => navigator.mediaDevices.getUserMedia({ audio: false, video });
+  // if the phone turns the first request down for any reason but a "no", ask again more simply
+  const again = (next: () => Promise<MediaStream>) => (e: DOMException) => { if (e?.name === "NotAllowedError") throw e; return next(); };
+  return ask({ facingMode: { ideal: "environment" }, width: { ideal: width }, height: { ideal: height } })
+    .catch(again(() => ask({ facingMode: "environment" })))
+    .catch(again(() => ask(true)));
 }
