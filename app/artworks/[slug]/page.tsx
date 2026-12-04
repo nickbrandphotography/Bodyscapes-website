@@ -11,6 +11,7 @@ import NitaNote from "@/components/NitaNote";
 import JournalLinks from "@/components/JournalLinks";
 import JsonLd from "@/components/JsonLd";
 import { site } from "@/lib/site";
+import { applyLive } from "@/lib/live";
 
 export function generateStaticParams() {
   return artworks.map((a) => ({ slug: a.slug }));
@@ -36,6 +37,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
 }
 
 export default async function ArtworkPage({ params }: { params: Promise<{ slug: string }> }) {
+  await applyLive();
   const { slug } = await params;
   const a = getArtwork(slug);
   if (!a) notFound();

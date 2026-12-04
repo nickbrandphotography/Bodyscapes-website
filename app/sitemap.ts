@@ -3,9 +3,11 @@ import { artworks } from "@/lib/catalog";
 import { articles } from "@/lib/journal";
 import { press, awards, testimonials } from "@/lib/authority";
 import { site, LAST_MODIFIED } from "@/lib/site";
+import { applyLive } from "@/lib/live";
 
 // URLs end in "/" to match next.config trailingSlash, so the sitemap never lists a URL that redirects.
-export default function sitemap(): MetadataRoute.Sitemap {
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  await applyLive();
   const lastModified = new Date(LAST_MODIFIED);
   // Placeholder pages are noindex until they hold real entries, so they stay out of the sitemap too.
   const fixed = [

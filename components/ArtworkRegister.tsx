@@ -248,7 +248,7 @@ export default function ArtworkRegister({ initial, thumbs, error }: { initial: R
         </table>
       )}
       <p className="mt-8 text-xs text-ink/60">
-        Adding or editing a work here updates the register only. To put a new work on the public website, ask Claude to sync it.</p>
+        Status, Edition Size and Editions Sold go live on the website when you save (it can take a minute to show): set Status to Sold Out, or record every edition as sold, to close an edition; Reserved shows it as reserved. Prices come from the size and frame price table, not from here. New works and other changes still need Claude to sync them.</p>
     </div>
   );
 }

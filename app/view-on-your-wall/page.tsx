@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import WallVisualiser, { type VisArt } from "@/components/WallVisualiser";
 import { artworks } from "@/lib/catalog";
+import { applyLive } from "@/lib/live";
 
 export const metadata: Metadata = {
   title: "View on Your Wall",
@@ -9,7 +10,8 @@ export const metadata: Metadata = {
     "Photograph your wall and see any Fifty Pages of Shades work on it at true size. Shown in the oak shadow frame, or try canvas or paper in other frames, with live pricing.",
 };
 
-export default function ViewOnYourWallPage() {
+export default async function ViewOnYourWallPage() {
+  await applyLive();
   const list: VisArt[] = artworks.map((a) => ({
     slug: a.slug, title: a.title, image: a.image, thumb: a.thumb, pixels: a.pixels, status: a.status, size: a.size,
   }));

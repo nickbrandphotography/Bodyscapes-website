@@ -3,8 +3,10 @@ import Image from "next/image";
 import { altFor, featured, artworks } from "@/lib/catalog";
 import ArtworkCard from "@/components/ArtworkCard";
 import { articles } from "@/lib/journal";
+import { applyLive } from "@/lib/live";
 
-export default function Home() {
+export default async function Home() {
+  await applyLive();
   const hero = featured()[0] ?? artworks[0];
   const strip = artworks.slice(0, 3);
   return (

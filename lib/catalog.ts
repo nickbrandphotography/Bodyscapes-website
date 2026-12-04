@@ -51,5 +51,6 @@ export const formatAUD = (n: number) =>
 
 export const editionLabel = (a: Artwork) =>
   a.status === "sold" ? "Edition closed"
+  : a.status === "reserved" ? "Reserved"
   : a.editionsSold > 0 ? `${a.editionSize - a.editionsSold} of ${a.editionSize} remaining`
   : `Edition of ${a.editionSize}`;

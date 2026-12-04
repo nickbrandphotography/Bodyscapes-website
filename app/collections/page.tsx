@@ -5,6 +5,7 @@ import ArtworkCard from "@/components/ArtworkCard";
 import Breadcrumbs from "@/components/Breadcrumbs";
 import JsonLd from "@/components/JsonLd";
 import { site } from "@/lib/site";
+import { applyLive } from "@/lib/live";
 
 export const metadata: Metadata = {
   title: "Abstract Black & White Photography",
@@ -17,7 +18,8 @@ const paths: { head: string; body: string; href: string; cta: string }[] = [
   { head: "Corporate, Hospitality & Healthcare", body: "Coordinated selections, large-scale works and commercial commissions.", href: "/for-designers/corporate-art/", cta: "Explore commercial artwork" },
 ];
 
-export default function CollectionsPage() {
+export default async function CollectionsPage() {
+  await applyLive();
   const sorted = [...artworks].sort((a, b) => Number(b.featured) - Number(a.featured));
   const n = site.nita;
   const schema = {
